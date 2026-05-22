@@ -44,7 +44,8 @@ module Paquito
       end
 
       def self.load(value)
-        ActiveRecordCoder.load(FACTORY.load(value))
+        load_cache = ActiveRecordCoder.current_load_cache
+        ActiveRecordCoder.load(FACTORY.load(value), load_cache)
       end
     end
   end

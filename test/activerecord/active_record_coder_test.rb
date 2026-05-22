@@ -35,6 +35,28 @@ class PaquitoActiveRecordCodecTest < PaquitoTest
     assert_equal shop.products.first, recovered_value.products.first
   end
 
+  test "load shares lookups across serialized records without an outer cache scope" do
+    shop = Shop.preload(:products).find_by!(name: "Snow Devil")
+    encoded_value = @codec.dump(shop)
+
+    digest_calls = 0
+    attributes_builder_calls = 0
+    paquito_columns_digest = Product.method(:paquito_columns_digest)
+    attributes_builder = Product.method(:attributes_builder)
+
+    recovered_value = nil
+    Product.stub(:paquito_columns_digest, -> { digest_calls += 1; paquito_columns_digest.call }) do
+      Product.stub(:attributes_builder, -> { attributes_builder_calls += 1; attributes_builder.call }) do
+        recovered_value = @codec.load(encoded_value)
+      end
+    end
+
+    assert_equal(shop.products, recovered_value.products)
+    assert_equal(1, digest_calls)
+    assert_equal(1, attributes_builder_calls)
+    assert_nil Paquito::ActiveRecordCoder.current_load_cache
+  end
+
   test "encodes wether the record was persisted or not" do
     shop = Shop.find_by!(name: "Snow Devil")
     assert_predicate shop, :persisted?
@@ -106,6 +128,57 @@ class PaquitoActiveRecordCodecTest < PaquitoTest
       "\"#{incorrect_hash}\" does not match the expected digest of \"#{correct_hash}\"",
       error.message,
     )
+  end
+
+  test "load cache preserves deserialization errors" do
+    error = assert_raises(Paquito::ActiveRecordCoder::ClassMissingError) do
+      Paquito::ActiveRecordCoder.with_load_cache do
+        @codec.load([0, ["Foo", {}]])
+      end
+    end
+    assert_equal "undefined class: Foo", error.message
+
+    shop = Shop.find_by!(name: "Snow Devil")
+    incorrect_hash = 10
+    correct_hash = Shop.paquito_columns_digest
+    serial = [
+      [0],
+      ["Shop", shop.attributes_for_database, false, incorrect_hash],
+    ]
+
+    error = assert_raises(Paquito::ActiveRecordCoder::ColumnsDigestMismatch) do
+      Paquito::ActiveRecordCoder.with_load_cache do
+        @codec.load(serial)
+      end
+    end
+    assert_equal(
+      "\"#{incorrect_hash}\" does not match the expected digest of \"#{correct_hash}\"",
+      error.message,
+    )
+  end
+
+  test "load cache is restored after nested scopes and exceptions" do
+    assert_nil Paquito::ActiveRecordCoder.current_load_cache
+
+    outer_load_cache = nil
+    inner_load_cache = nil
+
+    error = assert_raises(RuntimeError) do
+      Paquito::ActiveRecordCoder.with_load_cache do
+        outer_load_cache = Paquito::ActiveRecordCoder.current_load_cache
+
+        Paquito::ActiveRecordCoder.with_load_cache do
+          inner_load_cache = Paquito::ActiveRecordCoder.current_load_cache
+          refute_same outer_load_cache, inner_load_cache
+        end
+
+        assert_same outer_load_cache, Paquito::ActiveRecordCoder.current_load_cache
+        raise "boom"
+      end
+    end
+
+    assert_equal "boom", error.message
+    assert_nil Paquito::ActiveRecordCoder.current_load_cache
   end
 
   test "works with json column with symbol keys assigned" do

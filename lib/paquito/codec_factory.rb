@@ -15,18 +15,21 @@ module Paquito
       Types.register(factory, types, format_version: format_version) unless types.empty?
       Types.register_serializable_type(factory) if serializable_type
 
+      active_record = types.any? { |type| type.name == "ActiveRecord::Base" }
+
       if pool && pool > 0 && factory.respond_to?(:pool)
         factory = factory.freeze.pool(pool, freeze: freeze)
         freeze = false
       end
 
-      MessagePackCodec.new(factory, freeze: freeze)
+      MessagePackCodec.new(factory, freeze: freeze, active_record: active_record)
     end
 
     class MessagePackCodec
-      def initialize(factory, freeze: false)
+      def initialize(factory, freeze: false, active_record: false)
         @factory = factory
         @freeze = freeze
+        @active_record = active_record
       end
 
       def dump(object)
@@ -38,15 +41,27 @@ module Paquito
       end
 
       def load(payload)
-        if @freeze
-          @factory.load(payload, freeze: @freeze)
+        if @active_record
+          ActiveRecordCoder.with_load_cache do
+            load_payload(payload)
+          end
         else
-          @factory.load(payload)
+          load_payload(payload)
         end
       rescue MessagePack::UnpackError => error
         raise UnpackError, error.message
       rescue IOError => error
         raise UnpackError, "#{error.class.name}, #{error.message}"
+      end
+
+      private
+
+      def load_payload(payload)
+        if @freeze
+          @factory.load(payload, freeze: @freeze)
+        else
+          @factory.load(payload)
+        end
       end
     end
   end

@@ -6,6 +6,8 @@ require "paquito/errors"
 module Paquito
   class ActiveRecordCoder
     EMPTY_HASH = {}.freeze
+    LOAD_CACHE_KEY = :__paquito_active_record_coder_load_cache__
+    private_constant :LOAD_CACHE_KEY
 
     class << self
       def dump(record)
@@ -15,10 +17,23 @@ module Paquito
         [serialized_associations, *serialized_records]
       end
 
-      def load(payload)
+      def with_load_cache
+        previous_load_cache = current_load_cache
+        Thread.current[LOAD_CACHE_KEY] = {}
+        yield
+      ensure
+        Thread.current[LOAD_CACHE_KEY] = previous_load_cache
+      end
+
+      def current_load_cache
+        Thread.current[LOAD_CACHE_KEY]
+      end
+
+      def load(payload, load_cache = current_load_cache)
+        load_cache ||= {}
         instances = InstanceTracker.new
         serialized_associations, *serialized_records = payload
-        serialized_records.each { |attrs| instances.push(deserialize_record(*attrs)) }
+        serialized_records.each { |attrs| instances.push(deserialize_record(attrs, load_cache)) }
         deserialize_associations(serialized_associations, instances)
       end
 
@@ -111,21 +126,30 @@ module Paquito
         attributes
       end
 
-      def deserialize_record(class_name, attributes_from_database, new_record = false, hash = nil, *)
-        begin
-          klass = Object.const_get(class_name)
-        rescue NameError
-          raise ClassMissingError, "undefined class: #{class_name}"
+      def deserialize_record(serialized_record, load_cache)
+        class_name = serialized_record[0]
+        attributes_from_database = serialized_record[1]
+        new_record = serialized_record.fetch(2, false)
+        hash = serialized_record[3]
+
+        klass, expected_digest, attributes_builder = load_cache[class_name] ||= begin
+          klass = begin
+            Object.const_get(class_name)
+          rescue NameError
+            raise ClassMissingError, "undefined class: #{class_name}"
+          end
+
+          [klass, klass.paquito_columns_digest, klass.attributes_builder]
         end
 
-        if hash && (hash != (expected_digest = klass.paquito_columns_digest))
+        if hash && hash != expected_digest
           raise ColumnsDigestMismatch,
             "\"#{hash}\" does not match the expected digest of \"#{expected_digest}\""
         end
 
         # Ideally we'd like to call `klass.instantiate`, however it doesn't allow to pass
         # wether the record was persisted or not.
-        attributes = klass.attributes_builder.build_from_database(attributes_from_database, EMPTY_HASH)
+        attributes = attributes_builder.build_from_database(attributes_from_database, EMPTY_HASH)
         klass.allocate.init_with_attributes(attributes, new_record)
       end
     end

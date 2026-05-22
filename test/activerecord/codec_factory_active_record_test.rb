@@ -23,6 +23,50 @@ class PaquitoCodecFactoryActiveRecordTest < PaquitoTest
     assert_equal(shop, codec.load(reencoded_value))
   end
 
+  test "MessagePack factory shares Active Record load lookups across sibling records" do
+    records = Array.new(3) { Shop.find_by!(name: "Snow Devil") }
+    codec = Paquito::CodecFactory.build([ActiveRecord::Base])
+    encoded_value = codec.dump(records)
+
+    digest_calls = 0
+    attributes_builder_calls = 0
+    paquito_columns_digest = Shop.method(:paquito_columns_digest)
+    attributes_builder = Shop.method(:attributes_builder)
+
+    recovered_value = nil
+    Shop.stub(:paquito_columns_digest, -> { digest_calls += 1; paquito_columns_digest.call }) do
+      Shop.stub(:attributes_builder, -> { attributes_builder_calls += 1; attributes_builder.call }) do
+        recovered_value = codec.load(encoded_value)
+      end
+    end
+
+    assert_equal(records, recovered_value)
+    assert_equal(1, digest_calls)
+    assert_equal(1, attributes_builder_calls)
+  end
+
+  test "MessagePack factory does not share Active Record load lookups across separate loads" do
+    records = Array.new(3) { Shop.find_by!(name: "Snow Devil") }
+    codec = Paquito::CodecFactory.build([ActiveRecord::Base])
+    encoded_value = codec.dump(records)
+
+    digest_calls = 0
+    attributes_builder_calls = 0
+    paquito_columns_digest = Shop.method(:paquito_columns_digest)
+    attributes_builder = Shop.method(:attributes_builder)
+
+    Shop.stub(:paquito_columns_digest, -> { digest_calls += 1; paquito_columns_digest.call }) do
+      Shop.stub(:attributes_builder, -> { attributes_builder_calls += 1; attributes_builder.call }) do
+        2.times do
+          assert_equal(records, codec.load(encoded_value))
+        end
+      end
+    end
+
+    assert_equal(2, digest_calls)
+    assert_equal(2, attributes_builder_calls)
+  end
+
   test "MessagePack factory supports encoding scheme either with or without columns hash" do
     shop = Shop.preload(:products, :domain).first
 
